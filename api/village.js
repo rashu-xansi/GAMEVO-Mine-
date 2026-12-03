@@ -80,20 +80,19 @@ export default async function handler(req, res) {
         }
         const t = Number.isFinite(Number(parsed.t)) ? Math.min(Number(parsed.t), Date.now() + 60000) : Date.now();
         // never let an OLDER save overwrite a newer one (two phones / a stale tab)
-        const z = gzipSync(Buffer.from(data, 'utf8'), { level: 6 });
+        const z = gzipSync(Buffer.from(data, 'utf8'), { level: 3 });   // level 3: about the same size, much less CPU than 6
         const meta = { z, size: data.length, buildings: parsed.bl.length, lvl: Math.min(99, Math.max(1, parseInt(parsed.lv) || 1)), t };
-        await villages.updateOne(
-            { _id: userId, $or: [{ t: { $exists: false } }, { t: { $lte: t } }] },
-            { $set: { ...meta, updatedAt: new Date() }, $unset: { data: '' } },
-            { upsert: false }
-        );
-        const exists = await villages.findOne({ _id: userId }, { projection: { _id: 1 } });
-        if (!exists) {
-            try { await villages.insertOne({ _id: userId, ...meta, updatedAt: new Date() }); }
-            catch (e) { /* two saves raced: the other one already created it - fine */ }
-        }
+        // ONE write (was 2-3): update-or-create. If a NEWER save already exists the filter does not match, the upsert then tries to create the
+        // same _id and fails with a duplicate-key error (11000) - that is exactly "an older save must not overwrite a newer one", so it is ignored.
+        try {
+            await villages.updateOne(
+                { _id: userId, $or: [{ t: { $exists: false } }, { t: { $lte: t } }] },
+                { $set: { ...meta, updatedAt: new Date() }, $unset: { data: '' } },
+                { upsert: true }
+            );
+        } catch (e) { if (!(e && e.code === 11000)) throw e; }
         return res.status(200).json({ ok: true });
     }
 
     return res.status(400).json({ ok: false, error: 'unknown_action' });
-                                                                                    }
+                }
