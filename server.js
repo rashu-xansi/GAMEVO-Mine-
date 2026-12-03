@@ -140,6 +140,9 @@ const server = http.createServer(async (req, res) => {
         const handler = await loadHandler(m[1]);
         if (!handler) return sendJson(res, 404, { ok: false, error: 'not_found' });
 
+        // weekly cleaning of old data (cheap check, runs in the quiet hours; see lib/weeklyCleanup.js). Loaded lazily so a missing MONGODB_URI can never stop the server from starting.
+        import('./lib/weeklyCleanup.js').then((m) => m.maybeRunWeeklyCleanup()).catch((e) => console.error('weekly cleanup load error:', e && e.message));
+
         // build req.query / req.body like Vercel
         const query = {};
         for (const [k, v] of url.searchParams) {
