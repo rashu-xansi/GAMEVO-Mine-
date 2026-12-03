@@ -1,13 +1,13 @@
 // api/data.js — public read-only data for the mini app.
 //   GET /api/data?type=tasks
-//   GET /api/data?type=leaderboard        (top 20 by referralCount)
-//   GET /api/data?type=weeklyContest      (top 10 by weeklyReferralCount)
+//   GET /api/data?type=topReferrers       (top referrers by lifetime referralCount, paginated)   [2 Dec 2026: replaces the weekly contest]
 
 import { ObjectId } from 'mongodb';
 import { connectToDatabase } from '../lib/mongodb.js';
 import { tgApi } from '../lib/telegram.js';
 import { rateLimited } from '../lib/rateLimit.js';
 import { getClientIp } from '../lib/ipRegistry.js';
+import { memo } from '../lib/memoCache.js';
 
 // Small in-memory cache for logo images: this server has no CDN in front, so without it every logo request = 1 Telegram getFile + a 1 MB download.
 const LOGO_CACHE = new Map();               // key -> { at, buf, type }
@@ -36,38 +36,46 @@ export default async function handler(req, res) {
             res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=300');
             const page = Math.max(1, Math.min(200, parseInt(req.query.page) || 1));
             const limit = Math.max(1, Math.min(30, parseInt(req.query.limit) || 15));
-            const rows = await db.collection('tasks')
-                .find({ isApproved: true, category: { $ne: 'pinned' }, $or: [{ limit: { $in: [0, null] } }, { limit: { $exists: false } }, { $expr: { $lt: ['$completionCount', '$limit'] } }] })
-                .project({ title: 1, url: 1, category: 1, verifyType: 1, rewardWtc: 1, rewardCurrency: 1, rewardUsdt: 1, logoUrl: 1, logoFileId: 1 })
-                .sort({ createdAt: -1, _id: -1 })
-                .skip((page - 1) * limit)
-                .limit(limit + 1)
-                .toArray();
-            const hasMore = rows.length > limit;
-            const tasks = rows.slice(0, limit).map(({ logoFileId, ...t }) => ({ ...t, hasLogo: !!logoFileId }));
-            return res.status(200).json({ ok: true, tasks, page, hasMore });
+            const out = await memo(`tasks:${page}:${limit}`, 90000, async () => {   // 90 s in memory (no CDN on Render)
+                const rows = await db.collection('tasks')
+                    .find({ isApproved: true, category: { $ne: 'pinned' }, $or: [{ limit: { $in: [0, null] } }, { limit: { $exists: false } }, { $expr: { $lt: ['$completionCount', '$limit'] } }] })
+                    .project({ title: 1, url: 1, category: 1, verifyType: 1, rewardWtc: 1, rewardCurrency: 1, rewardUsdt: 1, logoUrl: 1, logoFileId: 1 })
+                    .sort({ createdAt: -1, _id: -1 })
+                    .skip((page - 1) * limit)
+                    .limit(limit + 1)
+                    .toArray();
+                const hasMore = rows.length > limit;
+                const tasks = rows.slice(0, limit).map(({ logoFileId, ...t }) => ({ ...t, hasLogo: !!logoFileId }));
+                return { ok: true, tasks, page, hasMore };
+            });
+            return res.status(200).json(out);
         }
 
         // 11 Nov 2026: PINNED tasks are made by the admin in the bot (📌 Pin Task): logo, reward, one-time / permanent. They are shown on top of Daily tasks.
         // The page hides a one-time pinned task once the user finished it; a permanent one stays visible (marked Done).
         if (type === 'pinnedTasks') {
             res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
-            const rows = await db.collection('tasks')
-                .find({ isApproved: true, category: 'pinned' })
-                .project({ title: 1, url: 1, verifyType: 1, rewardWtc: 1, logoUrl: 1, logoFileId: 1, keepAfterClaim: 1 })
-                .sort({ createdAt: -1, _id: -1 }).limit(10).toArray();
-            const tasks = rows.map(({ logoFileId, ...t }) => ({ ...t, keepAfterClaim: !!t.keepAfterClaim, hasLogo: !!logoFileId }));
-            return res.status(200).json({ ok: true, tasks });
+            const out = await memo('pinnedTasks', 60000, async () => {
+                const rows = await db.collection('tasks')
+                    .find({ isApproved: true, category: 'pinned' })
+                    .project({ title: 1, url: 1, verifyType: 1, rewardWtc: 1, logoUrl: 1, logoFileId: 1, keepAfterClaim: 1 })
+                    .sort({ createdAt: -1, _id: -1 }).limit(10).toArray();
+                return { ok: true, tasks: rows.map(({ logoFileId, ...t }) => ({ ...t, keepAfterClaim: !!t.keepAfterClaim, hasLogo: !!logoFileId })) };
+            });
+            return res.status(200).json(out);
         }
         // Ad logos (GigaPub / Adsgram) set by the admin in the bot (🖼 Ad Logos). Small answer, cached 2 minutes.
         if (type === 'adLogos') {
             res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=300');
-            const d0 = await db.collection('botSettings').findOne({ _id: 'adLogos' }) || {};
-            const out = { ok: true, v: d0.updatedAt ? new Date(d0.updatedAt).getTime() : 0 };
-            for (const k of ['giga', 'special', 'task']) {
-                const u = d0[k + 'Url'] && /^https:\/\//i.test(d0[k + 'Url']) ? d0[k + 'Url'] : null;
-                out[k] = { hasLogo: !!d0[k + 'FileId'], logoUrl: u };
-            }
+            const out = await memo('adLogos', 120000, async () => {
+                const d0 = await db.collection('botSettings').findOne({ _id: 'adLogos' }) || {};
+                const o = { ok: true, v: d0.updatedAt ? new Date(d0.updatedAt).getTime() : 0 };
+                for (const k of ['giga', 'special', 'task']) {
+                    const u = d0[k + 'Url'] && /^https:\/\//i.test(d0[k + 'Url']) ? d0[k + 'Url'] : null;
+                    o[k] = { hasLogo: !!d0[k + 'FileId'], logoUrl: u };
+                }
+                return o;
+            });
             return res.status(200).json(out);
         }
         if (type === 'adLogo') {
@@ -113,24 +121,24 @@ export default async function handler(req, res) {
             return res.status(200).send(buf);
         }
 
-        // Weekly Referral Contest (mini app "Milestones" button). Reads
-        // the SAME live `weeklyReferralCount` field the admin panel's a_weekly
-        // screen uses, so it automatically reflects the admin's manual
-        // "🔄 Reset week now" (bot.js a_weekly_reset_confirm) — no separate
-        // reset needed here, it's the same field/collection.
-        if (type === 'weeklyContest') {
-            res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=300');
-            // 3 Nov 2026: PAGINATED (page, limit<=20, default 10, max 10 pages = top 200). `offset` = rank of the first row minus 1.
+        // TOP REFERRERS (2 Dec 2026, admin): replaces the weekly contest. Lifetime `referralCount`, banned users hidden, paginated
+        // (page, limit<=20, default 10, max 10 pages = top 200). Answer kept 3 minutes in memory (no CDN on Render), so many phones = one read.
+        if (type === 'topReferrers') {
+            res.setHeader('Cache-Control', 'public, s-maxage=180, stale-while-revalidate=300');
             const page = Math.max(1, Math.min(10, parseInt(req.query.page) || 1));
             const limit = Math.max(1, Math.min(20, parseInt(req.query.limit) || 10));
-            const rows = await db.collection('users')
-                .find({ isBanned: { $ne: true }, weeklyReferralCount: { $gt: 0 } })
-                .project({ telegramUsername: 1, firstName: 1, weeklyReferralCount: 1 })
-                .sort({ weeklyReferralCount: -1, _id: 1 })
-                .skip((page - 1) * limit)
-                .limit(limit + 1)
-                .toArray();
-            return res.status(200).json({ ok: true, top: rows.slice(0, limit), page, offset: (page - 1) * limit, hasMore: rows.length > limit && page < 10 });
+            const out = await memo(`topRef:${page}:${limit}`, 180000, async () => {
+                const rows = await db.collection('users')
+                    .find({ isBanned: { $ne: true }, referralCount: { $gt: 0 } })
+                    .project({ telegramUsername: 1, firstName: 1, referralCount: 1 })
+                    .sort({ referralCount: -1, _id: 1 })
+                    .skip((page - 1) * limit)
+                    .limit(limit + 1)
+                    .toArray();
+                const top = rows.slice(0, limit).map(r => ({ firstName: r.firstName || null, telegramUsername: r.telegramUsername && r.telegramUsername !== 'N/A' ? r.telegramUsername : null, referralCount: r.referralCount || 0 }));
+                return { ok: true, top, page, offset: (page - 1) * limit, hasMore: rows.length > limit && page < 10 };
+            });
+            return res.status(200).json(out);
         }
 
         // PAYMENT PROOF (14 Nov 2026, admin): the "Payment proof" button in Profile shows how many withdrawals were paid, the totals and a
@@ -182,4 +190,4 @@ export default async function handler(req, res) {
         console.error('data error:', err);
         return res.status(500).json({ ok: false, error: 'server_error' });
     }
-                                    }
+                }
