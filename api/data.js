@@ -1,5 +1,6 @@
 // api/data.js — public read-only data for the mini app.
 //   GET /api/data?type=tasks
+//   GET /api/data?type=taskTab            (3 Dec 2026: tasks page 1 + pinned tasks + ad logos in ONE request)
 //   GET /api/data?type=topReferrers       (top referrers by lifetime referralCount, paginated)   [2 Dec 2026: replaces the weekly contest]
 
 import { ObjectId } from 'mongodb';
@@ -15,6 +16,37 @@ const LOGO_TTL_MS = 10 * 60 * 1000, LOGO_MAX_ENTRIES = 100;
 const PROOF_CACHE = new Map();             // page -> { at, body }
 function logoGet(k) { const e = LOGO_CACHE.get(k); if (e && Date.now() - e.at < LOGO_TTL_MS) return e; LOGO_CACHE.delete(k); return null; }
 function logoPut(k, buf, type) { if (LOGO_CACHE.size >= LOGO_MAX_ENTRIES) LOGO_CACHE.delete(LOGO_CACHE.keys().next().value); LOGO_CACHE.set(k, { at: Date.now(), buf, type }); }
+
+
+// ── shared queries (used by the single-type endpoints AND by the one-request Task-tab bundle) ──
+async function qTasks(db, page, limit) {
+    const rows = await db.collection('tasks')
+        .find({ isApproved: true, category: { $ne: 'pinned' }, $or: [{ limit: { $in: [0, null] } }, { limit: { $exists: false } }, { $expr: { $lt: ['$completionCount', '$limit'] } }] })
+        .project({ title: 1, url: 1, category: 1, verifyType: 1, rewardWtc: 1, rewardCurrency: 1, rewardUsdt: 1, logoUrl: 1, logoFileId: 1 })
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit + 1)
+        .toArray();
+    const hasMore = rows.length > limit;
+    const tasks = rows.slice(0, limit).map(({ logoFileId, ...t }) => ({ ...t, hasLogo: !!logoFileId }));
+    return { ok: true, tasks, page, hasMore };
+}
+async function qPinned(db) {
+    const rows = await db.collection('tasks')
+        .find({ isApproved: true, category: 'pinned' })
+        .project({ title: 1, url: 1, verifyType: 1, rewardWtc: 1, logoUrl: 1, logoFileId: 1, keepAfterClaim: 1 })
+        .sort({ createdAt: -1, _id: -1 }).limit(10).toArray();
+    return { ok: true, tasks: rows.map(({ logoFileId, ...t }) => ({ ...t, keepAfterClaim: !!t.keepAfterClaim, hasLogo: !!logoFileId })) };
+}
+async function qAdLogos(db) {
+    const d0 = await db.collection('botSettings').findOne({ _id: 'adLogos' }) || {};
+    const o = { ok: true, v: d0.updatedAt ? new Date(d0.updatedAt).getTime() : 0 };
+    for (const k of ['giga', 'special', 'task']) {
+        const u = d0[k + 'Url'] && /^https:\/\//i.test(d0[k + 'Url']) ? d0[k + 'Url'] : null;
+        o[k] = { hasLogo: !!d0[k + 'FileId'], logoUrl: u };
+    }
+    return o;
+}
 
 export default async function handler(req, res) {
     if (req.method !== 'GET') {
@@ -36,18 +68,7 @@ export default async function handler(req, res) {
             res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=300');
             const page = Math.max(1, Math.min(200, parseInt(req.query.page) || 1));
             const limit = Math.max(1, Math.min(30, parseInt(req.query.limit) || 15));
-            const out = await memo(`tasks:${page}:${limit}`, 90000, async () => {   // 90 s in memory (no CDN on Render)
-                const rows = await db.collection('tasks')
-                    .find({ isApproved: true, category: { $ne: 'pinned' }, $or: [{ limit: { $in: [0, null] } }, { limit: { $exists: false } }, { $expr: { $lt: ['$completionCount', '$limit'] } }] })
-                    .project({ title: 1, url: 1, category: 1, verifyType: 1, rewardWtc: 1, rewardCurrency: 1, rewardUsdt: 1, logoUrl: 1, logoFileId: 1 })
-                    .sort({ createdAt: -1, _id: -1 })
-                    .skip((page - 1) * limit)
-                    .limit(limit + 1)
-                    .toArray();
-                const hasMore = rows.length > limit;
-                const tasks = rows.slice(0, limit).map(({ logoFileId, ...t }) => ({ ...t, hasLogo: !!logoFileId }));
-                return { ok: true, tasks, page, hasMore };
-            });
+            const out = await memo(`tasks:${page}:${limit}`, 90000, () => qTasks(db, page, limit));   // 90 s in memory (no CDN on Render)
             return res.status(200).json(out);
         }
 
@@ -55,27 +76,13 @@ export default async function handler(req, res) {
         // The page hides a one-time pinned task once the user finished it; a permanent one stays visible (marked Done).
         if (type === 'pinnedTasks') {
             res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
-            const out = await memo('pinnedTasks', 60000, async () => {
-                const rows = await db.collection('tasks')
-                    .find({ isApproved: true, category: 'pinned' })
-                    .project({ title: 1, url: 1, verifyType: 1, rewardWtc: 1, logoUrl: 1, logoFileId: 1, keepAfterClaim: 1 })
-                    .sort({ createdAt: -1, _id: -1 }).limit(10).toArray();
-                return { ok: true, tasks: rows.map(({ logoFileId, ...t }) => ({ ...t, keepAfterClaim: !!t.keepAfterClaim, hasLogo: !!logoFileId })) };
-            });
+            const out = await memo('pinnedTasks', 60000, () => qPinned(db));
             return res.status(200).json(out);
         }
         // Ad logos (GigaPub / Adsgram) set by the admin in the bot (🖼 Ad Logos). Small answer, cached 2 minutes.
         if (type === 'adLogos') {
             res.setHeader('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=300');
-            const out = await memo('adLogos', 120000, async () => {
-                const d0 = await db.collection('botSettings').findOne({ _id: 'adLogos' }) || {};
-                const o = { ok: true, v: d0.updatedAt ? new Date(d0.updatedAt).getTime() : 0 };
-                for (const k of ['giga', 'special', 'task']) {
-                    const u = d0[k + 'Url'] && /^https:\/\//i.test(d0[k + 'Url']) ? d0[k + 'Url'] : null;
-                    o[k] = { hasLogo: !!d0[k + 'FileId'], logoUrl: u };
-                }
-                return o;
-            });
+            const out = await memo('adLogos', 120000, () => qAdLogos(db));
             return res.status(200).json(out);
         }
         if (type === 'adLogo') {
@@ -119,6 +126,18 @@ export default async function handler(req, res) {
             res.setHeader('Cache-Control', 'public, max-age=604800, s-maxage=604800, immutable');
             res.setHeader('X-Content-Type-Options', 'nosniff');
             return res.status(200).send(buf);
+        }
+
+        // TASK TAB BUNDLE (3 Dec 2026): the Task tab used to make 3 separate requests (tasks, pinned tasks, ad logos). On the free Render plan every
+        // request waits for the server to wake up / connect, so the tab showed "Loading..." for a long time. Now it is ONE request, and the answer is
+        // kept 60 s in memory, so after the first phone everybody gets it with no database work at all.
+        if (type === 'taskTab') {
+            res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
+            const out = await memo('taskTab', 60000, async () => {
+                const [t, pin, logos] = await Promise.all([qTasks(db, 1, 15), qPinned(db), qAdLogos(db)]);
+                return { ok: true, tasks: t.tasks, hasMore: t.hasMore, pinned: pin.tasks, adLogos: logos };
+            });
+            return res.status(200).json(out);
         }
 
         // TOP REFERRERS (2 Dec 2026, admin): replaces the weekly contest. Lifetime `referralCount`, banned users hidden, paginated
@@ -190,4 +209,4 @@ export default async function handler(req, res) {
         console.error('data error:', err);
         return res.status(500).json({ ok: false, error: 'server_error' });
     }
-                }
+    }
