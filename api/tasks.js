@@ -21,7 +21,7 @@ const TASK_MIN_WAIT_SECONDS = 7; // the app makes people wait 8s before Claim; t
 const signTask = (tgId, taskId, t) =>
   crypto.createHmac('sha256', crypto.createHash('sha256').update('taskstart:' + process.env.BOT_TOKEN).digest()).update(`${tgId}:${taskId}:${t}`).digest('hex');
 
-const BOT_LINK = 'http://t.me/TonEdge_play_bot/playearn';
+const BOT_LINK = 'https://t.me/GameVo_mine_bot/OpenPlay';
 
 // 📌 PINNED DAILY TASK: always the FIRST card in Tasks (All + Daily), comes back every day (Bangladesh time).
 // It lives in code, not in the database, so it can never be deleted or pushed down by new tasks.
