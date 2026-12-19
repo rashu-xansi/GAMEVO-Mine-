@@ -15,11 +15,11 @@ import { bdTodayKey } from '../lib/dateUtils.js';
 const bdSlotKey = () => `${bdTodayKey()}-${new Date(Date.now() + 6 * 3600000).getUTCHours() < 12 ? 'A' : 'B'}`;
 
 // ===== EDIT HERE =====
-const APP_URL = 'https://ton-edge-play.vercel.app';
+const APP_URL = 'https://gamevo-mine.vercel.app';
 const SKIP_IF_ACTIVE_WITHIN_HOURS = 2;
 const MESSAGES = [   // one is picked every 12 hours (rotates), so users don't see the same text every time
   '🌾 <b>Your farm is waiting!</b>\n\nClaim your farm rewards, collect your login bonus and earn MM$.',
-  '🎁 <b>Daily reward is ready!</b>\n\nOpen Gram Edge Farm, collect your login bonus and claim your farms.',
+  '🎁 <b>Daily reward is ready!</b>\n\nOpen GameVo Mine, collect your login bonus and claim your farms.',
   '🥕 <b>Your farms may be ready to claim!</b>\n\nCome back, claim and earn MM$ before you forget.',
   '💰 <b>Earn MM$ today!</b>\n\nComplete tasks and claim your farms. Every day counts!',
 ];
@@ -52,7 +52,7 @@ async function runNotify(db, today) {
   const users = db.collection('users');
   const settings = db.collection('botSettings');
   const text = MESSAGES[Math.floor(Date.now() / 43200000) % MESSAGES.length];
-  const markup = { inline_keyboard: [[{ text: '🌾 Open Gram Edge Farm', web_app: { url: APP_URL } }]] };
+  const markup = { inline_keyboard: [[{ text: '🌾 Open GameVo Mine', web_app: { url: APP_URL } }]] };
   const cutoff = new Date(Date.now() - SKIP_IF_ACTIVE_WITHIN_HOURS * 3600000);
   const query = {
     isBanned: { $ne: true }, botBlocked: { $ne: true }, lastNotifiedDay: { $ne: today },
