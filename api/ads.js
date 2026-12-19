@@ -29,11 +29,11 @@ export const AD_NETWORKS = {   // reward / limit written here are the defaults; 
   adsgram_init:  { label: 'AdsGram Ads',        limit: 5,  reward: 10 },
 
   // ===== Tasks → Daily ads (EDIT HERE: limit = times per day, reward = MM$ per ad) =====
-  // Adsgram Task block (task-56002): user completes an Adsgram task, no video view time needed.
+  // Adsgram Task block (task-58072): user completes an Adsgram task, no video view time needed.
   daily_adsgram_task: { label: 'Adsgram Task', limit: 10, reward: 40, minWatch: 3, noView: true, tokenMaxAge: 1800, s2s: true },
   // GigaPub rewarded ad
   daily_gigapub:      { label: 'GigaPub Ad',   limit: 10, reward: 20 },
-  // Adsgram rewarded video (block id 37275)
+  // Adsgram rewarded video (block id 58071)
   daily_adsgram:      { label: 'Adsgram Ad',   limit: 10, reward: 20, s2s: true },
   // =====================================================================================
 };
