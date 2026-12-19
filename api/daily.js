@@ -7,7 +7,7 @@ import { tgApi } from '../lib/tg.js';
 // ===== EDIT HERE: login bonus (MM$ for day 1, 2, 3 ... then it starts again from day 1) =====
 const LOGIN_BONUS = [20, 40, 80, 140, 200, 300, 600];
 // The user must keep OUR bot's referral link (their own refer code) in their Telegram bio to claim the login bonus.
-const BOT_USERNAME = 'TonEdge_play_bot';   // same bot as MINI_APP_URL in api/bot.js
+const BOT_USERNAME = 'GameVo_mine_bot';   // same bot as MINI_APP_URL in api/bot.js
 const APP_SHORT_NAME = 'playearn';
 // ===========================================================================================
 
